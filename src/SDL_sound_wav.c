@@ -211,6 +211,12 @@ static Uint32 read_sample_fmt_normal(Sound_Sample *sample)
     Uint32 retval;
     Sound_SampleInternal *internal = (Sound_SampleInternal *) sample->opaque;
     wav_t *w = (wav_t *) internal->decoder_private;
+
+    if (w->bytesLeft <= 0) {
+        sample->flags |= SOUND_SAMPLEFLAG_EOF;
+        return 0;
+    }
+
     Uint32 max = (internal->buffer_size < (Uint32) w->bytesLeft) ?
                   internal->buffer_size : (Uint32) w->bytesLeft;
 
@@ -269,11 +275,29 @@ static int seek_sample_fmt_normal(Sound_Sample *sample, Uint32 ms)
     Sound_SampleInternal *internal = (Sound_SampleInternal *) sample->opaque;
     wav_t *w = (wav_t *) internal->decoder_private;
     fmt_t *fmt = w->fmt;
-    const Sint64 offset = __Sound_convertMsToBytePos(&sample->actual, ms);
+    Sint64 offset;
+
+    if (fmt->wBitsPerSample == 24) {
+        /* The decoder expands packed 24-bit samples to S32 in its output
+           buffer, but the file's own frame size is still 3 bytes/sample. */
+        const float frames_per_ms = ((float) sample->actual.freq) / 1000.0f;
+        const Uint32 frame_offset =
+            (Uint32) (frames_per_ms * ((float) ms));
+        const Uint32 source_frame_size =
+            (fmt->wBitsPerSample / 8u) * (Uint32) fmt->wChannels;
+        const Uint32 max_source_frames = fmt->total_bytes / source_frame_size;
+        const Uint32 seek_frames =
+            (frame_offset > max_source_frames) ? max_source_frames : frame_offset;
+
+        offset = (Sint64) seek_frames * (Sint64) source_frame_size;
+    } else {
+        offset = __Sound_convertMsToBytePos(&sample->actual, ms);
+    }
+
     const Sint64 pos = (fmt->data_starting_offset + offset);
     const Sint64 rc = SDL_SeekIO(internal->io, pos, SDL_IO_SEEK_SET);
     BAIL_IF_MACRO(rc != pos, ERR_IO_ERROR, 0);
-    w->bytesLeft = fmt->total_bytes - offset;
+    w->bytesLeft = fmt->total_bytes - (Uint32) offset;
     return 1;  /* success. */
 } /* seek_sample_fmt_normal */
 
