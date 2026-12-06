@@ -600,30 +600,37 @@ int Sound_SetDesiredFormat(Sound_Sample *sample, const SDL_AudioSpec *desired)
 {
     Sound_SampleInternal *internal = NULL;
     Uint32 framesize;
+    const SDL_AudioSpec *new_desired;
+    int conversion_needed;
 
     BAIL_IF_MACRO(!initialized, ERR_NOT_INITIALIZED, 0);
     BAIL_IF_MACRO(sample == NULL, ERR_INVALID_ARGUMENT, 0);
     internal = ((Sound_SampleInternal *) sample->opaque);
 
-    /* no conversion necessary. */
-    if (!desired || (SDL_memcmp(desired, &sample->actual, sizeof (*desired)) == 0)) {
-        if (internal->stream) {
-            SDL_DestroyAudioStream(internal->stream);
-            internal->stream = NULL;
-        }
-        SDL_copyp(&sample->desired, &sample->actual);
-    } else if (!internal->stream) {  /* have to convert formats and we need an audiostream. */
-        internal->stream = SDL_CreateAudioStream(&sample->actual, desired);
-        if (!internal->stream) {
-            return 0;
-        }
-        SDL_copyp(&sample->desired, desired);
-    } else {  /* have to convert formats and we have a stream, so just adjust it. */
-        if (!SDL_SetAudioStreamFormat(internal->stream, NULL, desired)) {
-            return 0;
-        }
-        SDL_copyp(&sample->desired, desired);
+    if (desired == NULL) {
+        new_desired = &sample->actual;
+    } else {
+        new_desired = desired;
     }
+
+    conversion_needed = (SDL_memcmp(new_desired, &sample->actual, sizeof (*new_desired)) != 0);
+
+    if (!internal->stream) {
+        if (conversion_needed) {  /* have to convert formats and we need an audiostream. */
+            internal->stream = SDL_CreateAudioStream(&sample->actual, new_desired);
+            if (!internal->stream) {
+                __Sound_SetError(SDL_GetError());
+                return 0;
+            }
+        }
+    } else {  /* Adjust the output side while preserving queued source samples. */
+        if (!SDL_SetAudioStreamFormat(internal->stream, NULL, new_desired)) {
+            __Sound_SetError(SDL_GetError());
+            return 0;
+        }
+    }
+
+    SDL_copyp(&sample->desired, new_desired);
 
     framesize = (Uint32) SDL_AUDIO_FRAMESIZE(sample->desired);
     if (sample->buffer_size < framesize) {  /* uhoh. */
@@ -631,6 +638,7 @@ int Sound_SetDesiredFormat(Sound_Sample *sample, const SDL_AudioSpec *desired)
     } else {
         sample->buffer_size -= sample->buffer_size % framesize;
     }
+    internal->buffer_size = sample->buffer_size;
 
     return 1;
 } /* Sound_SetDesiredFormat */
